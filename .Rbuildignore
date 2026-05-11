@@ -1,0 +1,5 @@
+^.*\.Rproj$
+^\.Rproj\.user$
+^\.secrets$
+^README\.md$
+^LICENSE\.md$

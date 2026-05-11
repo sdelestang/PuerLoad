@@ -1,0 +1,24 @@
+Package: PuerLoad
+Title: Western Rock Lobster Puerulus Settlement Data Processing and Upload
+Version: 0.1.0
+Authors@R: person("Simon", "de Lestang", email = "simon.delestang@dpird.wa.gov.au",
+                  role = c("aut", "cre"))
+Description: Connects to the DPIRD SQL Server puerulus settlement database,
+    processes and adjusts monthly settlement counts (including fibre-type 
+    correction and emmeans-based seasonal adjustment for incomplete seasons),
+    validates that all expected sites have been entered for each new moon date,
+    and uploads the processed data to a Google Sheet for the Shiny app.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.2
+Imports:
+    DBI,
+    RODBC,
+    dplyr,
+    magrittr,
+    emmeans,
+    gargle,
+    googleAuthR,
+    googledrive,
+    googlesheets4
