@@ -3,3 +3,5 @@
 ^\.secrets$
 ^README\.md$
 ^LICENSE\.md$
+^\.positai$
+^\.claude$
