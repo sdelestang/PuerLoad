@@ -15,9 +15,12 @@
 #'    `LOCATION`), recodes `WAR -> WBK` and `MAR -> MBK`, and filters to the
 #'    eight standard monitoring sites.
 #' 3. **Validate** -- For every new moon date from 2023 onwards, checks that
-#'    all eight sites are present. If any are missing the function **stops** and
-#'    reports which site-dates need to be entered in the PowerApp (with a
-#'    "Did not sample" header if the site genuinely was not sampled).
+#'    all eight sites are present. If any are missing the function issues a
+#'    **warning** (rather than stopping) listing which site-dates need to be
+#'    entered in the PowerApp (with a "Did not sample" header if the site
+#'    genuinely was not sampled), and continues processing. The missing-sites
+#'    table is attached to the returned data frame as the `"missing_sites"`
+#'    attribute for inspection.
 #' 4. **Monthly average** -- Computes the mean of the six adjusted frame counts
 #'    per site-month.
 #' 5. **BK fibre correction** -- Divides averages for `Fibre == "bk"` rows by
@@ -29,7 +32,12 @@
 #'    seasonal total.
 #' 7. **Aggregate** -- Sums across duplicate moon-site records.
 #' 8. **Upload** -- Writes the final data frame to Sheet 1 of the target Google
-#'    Sheet.
+#'    Sheet. If missing sites were detected in step 3, prompts interactively
+#'    for confirmation before uploading (since this writes to a live sheet
+#'    used by the Shiny app). If run non-interactively (e.g. a scheduled task)
+#'    and sites are missing, `readline()` will not receive input as expected --
+#'    avoid scheduling this function unattended while a season is in progress,
+#'    or check `attr(dat, "missing_sites")` via `upload = FALSE` first.
 #'
 #' ## Google authentication
 #'
@@ -55,8 +63,10 @@
 #'   Default `0.85`.
 #'
 #' @return Invisibly returns the final processed data frame (class
-#'   `grouped_df`). If missing sites are detected the function stops with an
-#'   informative error before any upload occurs.
+#'   `grouped_df`). If missing sites are detected a warning is issued (not an
+#'   error), the upload still proceeds (if `upload = TRUE`), and the
+#'   missing-sites table is attached as `attr(dat, "missing_sites")` for
+#'   inspection.
 #'
 #' @examples
 #' \dontrun{
@@ -99,10 +109,18 @@ UploadPuerulus <- function(
   con <- RODBC::odbcDriverConnect(con_string)
   on.exit(close(con), add = TRUE)
 
-  query <- "SELECT * FROM [datamart].[vwPuerulusSettlementDatamart]
-            ORDER BY [NewMoonDate], [SiteCode]"
+  # NOTE: [datamart].[vwPuerulusSettlementDatamart] currently throws a
+  # "Subquery returned more than 1 value" (error 512) error whenever the
+  # query includes a WHERE or ORDER BY clause -- likely a duplicate key in
+  # a table the view's internal logic joins against, since a plain,
+  # unfiltered SELECT * still works. Sorting in R afterwards works around
+  # this. Remove this workaround (and restore an ORDER BY in SQL if desired)
+  # once the view itself is fixed server-side.
+  query <- "SELECT * FROM [datamart].[vwPuerulusSettlementDatamart]"
   dat <- RODBC::sqlQuery(con, query)
   message("Downloaded ", nrow(dat), " rows.")
+
+  dat <- dat[order(dat$NewMoonDate, dat$SiteCode), ]
 
   # ---- 2. Rename, derive, recode ----
   dat <- dat %>%
@@ -160,14 +178,15 @@ UploadPuerulus <- function(
   if (any(missing_sites$HasMissing)) {
     problem_rows <- missing_sites[missing_sites$HasMissing, ]
     msgs <- paste0("  ", problem_rows$NewMoonDate, ": ", problem_rows$MissingSites)
-    stop(
+    warning(
       "Missing sites detected. Please enter headers in the PowerApp ",
-      "(comment 'Did not sample' if not sampled) before proceeding:\n",
+      "(comment 'Did not sample' if not sampled):\n",
       paste(msgs, collapse = "\n"),
       call. = FALSE
     )
+  } else {
+    message("All sites present for every new moon date since ", validate_from, ".")
   }
-  message("All sites present for every new moon date since ", validate_from, ".")
 
 
   # ---- 4. Monthly average across frames ----
@@ -231,8 +250,23 @@ UploadPuerulus <- function(
 
   message("Processed ", nrow(dat), " aggregated rows across ", length(locs), " sites.")
 
+  attr(dat, "missing_sites") <- missing_sites[missing_sites$HasMissing, ]
+
   # ---- 8. Upload to Google Sheets ----
   if (upload) {
+
+    if (any(missing_sites$HasMissing)) {
+      message(
+        "\nMissing sites were detected (see warning above). Uploading now will ",
+        "write incomplete data to the live Google Sheet used by the Shiny app."
+      )
+      ans <- readline("Continue with upload anyway? [y/N]: ")
+      if (!tolower(trimws(ans)) %in% c("y", "yes")) {
+        message("Upload cancelled by user. Returning processed data without uploading.")
+        return(invisible(dat))
+      }
+    }
+
     message("Authenticating with Google ...")
     options(gargle_oauth_email = google_email)
     options(gargle_oauth_cache = auth_cache)

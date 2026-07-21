@@ -14,9 +14,12 @@
 #'    `LOCATION`), recodes `WAR -> WBK` and `MAR -> MBK`, and filters to the
 #'    eight standard monitoring sites.
 #' 3. **Validate** -- For every new moon date from 2023 onwards, checks that
-#'    all eight sites are present. If any are missing the function **stops** and
-#'    reports which site-dates need to be entered in the PowerApp (with a
-#'    "Did not sample" comment if the site genuinely was not sampled).
+#'    all eight sites are present. If any are missing the function issues a
+#'    **warning** (rather than stopping) listing which site-dates need to be
+#'    entered in the PowerApp (with a "Did not sample" comment if the site
+#'    genuinely was not sampled), and continues processing. The missing-sites
+#'    table is attached to the returned data frame as the `"missing_sites"`
+#'    attribute for inspection.
 #' 4. **Monthly average** -- Computes the mean of the six adjusted frame counts
 #'    per site-month.
 #' 5. **BK fibre correction** -- Divides averages for `Fibre == "bk"` rows by
@@ -39,8 +42,10 @@
 #'
 #' @return A data frame (class `grouped_df`) of aggregated processed settlement
 #'   data with columns `MONTH`, `YEAR`, `LOCATION`, `season`, `dMonth`,
-#'   `Monthav`, `AdjMonthAv`, and `adj.pmean`. If missing sites are detected
-#'   the function stops with an informative error before returning.
+#'   `Monthav`, `AdjMonthAv`, and `adj.pmean`. If missing sites are detected a
+#'   warning is issued (not an error), and the missing-sites table is attached
+#'   as `attr(dat, "missing_sites")` for inspection, e.g.
+#'   \code{attr(dat, "missing_sites")}.
 #'
 #' @examples
 #' \dontrun{
@@ -73,10 +78,18 @@ DownloadPuerulus <- function(
   con <- RODBC::odbcDriverConnect(con_string)
   on.exit(close(con), add = TRUE)
 
-  query <- "SELECT * FROM [datamart].[vwPuerulusSettlementDatamart]
-            ORDER BY [NewMoonDate], [SiteCode]"
+  # NOTE: [datamart].[vwPuerulusSettlementDatamart] currently throws a
+  # "Subquery returned more than 1 value" (error 512) error whenever the
+  # query includes a WHERE or ORDER BY clause -- likely a duplicate key in
+  # a table the view's internal logic joins against, since a plain,
+  # unfiltered SELECT * still works. Sorting in R afterwards works around
+  # this. Remove this workaround (and restore the ORDER BY in SQL) once the
+  # view itself is fixed server-side.
+  query <- "SELECT * FROM [datamart].[vwPuerulusSettlementDatamart]"
   dat <- RODBC::sqlQuery(con, query)
   message("Downloaded ", nrow(dat), " rows.")
+
+  dat <- dat[order(dat$NewMoonDate, dat$SiteCode), ]
 
   # ---- 2. Rename, derive, recode ----
   dat <- dat %>%
@@ -134,14 +147,15 @@ DownloadPuerulus <- function(
   if (any(missing_sites$HasMissing)) {
     problem_rows <- missing_sites[missing_sites$HasMissing, ]
     msgs <- paste0("  ", problem_rows$NewMoonDate, ": ", problem_rows$MissingSites)
-    stop(
+    warning(
       "Missing sites detected. Please enter headers in the PowerApp ",
-      "(comment 'Did not sample' if not sampled) before proceeding:\n",
+      "(comment 'Did not sample' if not sampled):\n",
       paste(msgs, collapse = "\n"),
       call. = FALSE
     )
+  } else {
+    message("All sites present for every new moon date since ", validate_from, ".")
   }
-  message("All sites present for every new moon date since ", validate_from, ".")
 
 
   # ---- 4. Monthly average across frames ----
@@ -205,5 +219,7 @@ DownloadPuerulus <- function(
 
   message("Processed ", nrow(dat), " aggregated rows across ", length(locs), " sites.")
 
- return(dat)
+  attr(dat, "missing_sites") <- missing_sites[missing_sites$HasMissing, ]
+
+  return(dat)
 }
